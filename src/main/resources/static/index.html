@@ -1,37 +1,635 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>Analytics</title>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/smoothie/1.34.0/smoothie.min.js"></script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>kafka-streams // page event analytics</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+<style>
+:root {
+  --bg: #0a0e14;
+  --surface: #0f1419;
+  --surface-2: #131922;
+  --border: #1c2632;
+  --text: #d6dde8;
+  --text-dim: #6b7a8c;
+  --text-faint: #404a5a;
+  --accent: #7fff5d;
+  --accent-dim: rgba(127, 255, 93, 0.12);
+  --accent-line: rgba(127, 255, 93, 0.35);
+  --warn: #ffb347;
+  --danger: #ff5b6e;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); color: var(--text); font-family: var(--mono); -webkit-font-smoothing: antialiased; }
+body {
+  min-height: 100vh;
+  font-feature-settings: 'ss02', 'cv11';
+  letter-spacing: 0.01em;
+  background-image:
+    radial-gradient(ellipse at top, rgba(127, 255, 93, 0.04), transparent 60%),
+    radial-gradient(circle at 30% 80%, rgba(80, 120, 200, 0.04), transparent 60%);
+  background-attachment: fixed;
+}
+
+/* subtle grid overlay */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(127, 255, 93, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(127, 255, 93, 0.025) 1px, transparent 1px);
+  background-size: 60px 60px;
+  z-index: 0;
+}
+
+.shell {
+  position: relative;
+  z-index: 1;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 32px 40px 60px;
+}
+
+/* ============ Header ============ */
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 28px;
+  margin-bottom: 32px;
+  animation: fade-in 0.5s ease-out both;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.brand .scope {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+}
+.brand .scope span { color: var(--accent); }
+.brand h1 {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+.brand h1 .arrow { color: var(--text-faint); padding: 0 8px; }
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.status .signal {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: var(--surface);
+  transition: all 0.2s ease;
+}
+.status .signal[data-state="live"] {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-dim);
+}
+.status .signal[data-state="down"] {
+  color: var(--danger);
+  border-color: rgba(255, 91, 110, 0.4);
+}
+.status .signal[data-state="idle"] {
+  color: var(--warn);
+}
+.status .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 12px currentColor;
+}
+.status [data-state="live"] .dot { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(1.35); }
+}
+
+.status .meta {
+  font-size: 11px;
+  color: var(--text-dim);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.status .meta strong { color: var(--text); font-weight: 600; }
+
+/* ============ KPI strip ============ */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  margin-bottom: 32px;
+}
+.kpi {
+  background: var(--surface);
+  padding: 22px 24px;
+  position: relative;
+  overflow: hidden;
+  transition: background 0.3s ease;
+}
+.kpi:hover { background: var(--surface-2); }
+.kpi.flash::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent-dim);
+  animation: flash 0.6s ease-out;
+  pointer-events: none;
+}
+@keyframes flash {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.kpi .label {
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  font-weight: 600;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kpi .label::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  border-radius: 1px;
+}
+.kpi .value {
+  font-size: 36px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+.kpi .unit {
+  font-size: 13px;
+  color: var(--text-dim);
+  font-weight: 500;
+  margin-left: 4px;
+}
+.kpi .delta {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.kpi .delta.up { color: var(--accent); }
+.kpi .delta.down { color: var(--danger); }
+
+/* ============ Chart panel ============ */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  margin-bottom: 32px;
+  animation: fade-in 0.7s 0.2s ease-out both;
+}
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-head .title {
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.panel-head .title span { color: var(--accent); }
+.panel-head .right {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.panel-head .legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  max-width: 60%;
+  justify-content: flex-end;
+}
+.panel-head .legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.panel-head .legend-item .swatch {
+  width: 12px;
+  height: 2px;
+  display: inline-block;
+}
+.panel-body {
+  padding: 20px 16px 24px;
+  height: 360px;
+  position: relative;
+}
+
+/* ============ Per-page table ============ */
+.breakdown {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  animation: fade-in 0.9s 0.3s ease-out both;
+}
+.breakdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.breakdown thead th {
+  text-align: left;
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  font-weight: 600;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--border);
+}
+.breakdown thead th:not(:first-child) { text-align: right; }
+.breakdown tbody td {
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 500;
+}
+.breakdown tbody tr:last-child td { border-bottom: none; }
+.breakdown tbody td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.breakdown tbody td:first-child { display: flex; align-items: center; gap: 10px; }
+.breakdown .swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 1px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.breakdown .page-name { font-weight: 700; letter-spacing: 0.04em; }
+.breakdown .empty {
+  padding: 32px 24px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+footer {
+  margin-top: 40px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-faint);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+footer span { color: var(--accent); }
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 880px) {
+  .shell { padding: 20px 16px; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  header { flex-direction: column; align-items: flex-start; gap: 20px; }
+  .status { align-self: stretch; justify-content: space-between; }
+  .brand h1 { font-size: 22px; }
+  .kpi .value { font-size: 28px; }
+}
+</style>
 </head>
 <body>
-<canvas id="chart2" width="600" height="400"></canvas>
-<script>    var index = -1;
-randomColor = function () {
-    ++index;
-    if (index >= colors.length) index = 0;
-    return colors[index];
-}
-var pages = ["P1", "P2"];
-var colors = [
-    {sroke: 'rgba(0, 255, 0, 1)', fill: 'rgba(0, 255, 0, 0.2)'},
-    {sroke: 'rgba(255, 0, 0, 1)', fill: 'rgba(255, 0, 0, 0.2)'
-    }];
-var courbe = [];
-var smoothieChart = new SmoothieChart({tooltip: true});
-smoothieChart.streamTo(document.getElementById("chart2"), 500);
-pages.forEach(function (v) {
-    courbe[v] = new TimeSeries();
-    col = randomColor();
-    smoothieChart.addTimeSeries(courbe[v], {strokeStyle: col.sroke, fillStyle: col.fill, lineWidth: 2});
-});
-var stockEventSource = new EventSource("/analytics");
-stockEventSource.addEventListener("message", function (event) {
-    pages.forEach(function (v) {
-        val = JSON.parse(event.data)[v];
-        courbe[v].append(new Date().getTime(), val);
-    });
-});</script>
+<div class="shell">
+
+<header>
+  <div class="brand">
+    <div class="scope">ap3 / <span>spring cloud stream</span> / kafka streams</div>
+    <h1>page events <span class="arrow">→</span> count-store</h1>
+  </div>
+  <div class="status">
+    <div class="meta">
+      <strong id="meta-window">5s window</strong>
+      <span>sse stream: <strong id="meta-pages">0</strong> pages</span>
+    </div>
+    <div class="signal" id="signal" data-state="idle">
+      <span class="dot"></span>
+      <span id="signal-label">connecting</span>
+    </div>
+  </div>
+</header>
+
+<div class="kpi-grid">
+  <div class="kpi" id="kpi-active">
+    <div class="label">active pages</div>
+    <div><span class="value" id="kpi-active-value">0</span></div>
+    <div class="delta" id="kpi-active-delta">tracked since startup</div>
+  </div>
+  <div class="kpi" id="kpi-total">
+    <div class="label">total events / window</div>
+    <div><span class="value" id="kpi-total-value">0</span></div>
+    <div class="delta" id="kpi-total-delta">last 5s aggregated</div>
+  </div>
+  <div class="kpi" id="kpi-rate">
+    <div class="label">events / second</div>
+    <div><span class="value" id="kpi-rate-value">0</span><span class="unit">/s</span></div>
+    <div class="delta" id="kpi-rate-delta">windowed avg</div>
+  </div>
+  <div class="kpi" id="kpi-peak">
+    <div class="label">peak (session)</div>
+    <div><span class="value" id="kpi-peak-value">0</span></div>
+    <div class="delta" id="kpi-peak-delta" data-empty>-</div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-head">
+    <div class="title">live count stream <span>·</span> <span id="head-window-size">60 samples</span></div>
+    <div class="legend" id="legend"></div>
+  </div>
+  <div class="panel-body">
+    <canvas id="chart"></canvas>
+  </div>
+</div>
+
+<div class="breakdown panel">
+  <div class="panel-head">
+    <div class="title">per-page breakdown</div>
+    <div class="right">sorted by latest count desc</div>
+  </div>
+  <table>
+    <thead>
+      <tr><th>page</th><th>latest</th><th>peak</th><th>total</th><th>share</th></tr>
+    </thead>
+    <tbody id="breakdown-body">
+      <tr><td colspan="5" class="empty">waiting for /analytics events…</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<footer>
+  <span>kafka-streams</span> <span>·</span> oussama dahir <span>·</span> bdcc 2025/26
+  <span id="footer-clock">--:--:--</span>
+</footer>
+
+</div>
+
+<script>
+(() => {
+  const PALETTE = ['#7fff5d', '#5ecbff', '#ffb347', '#ff5b6e', '#c8a2ff', '#ffe66d', '#5dffd8', '#ff7ae5'];
+  const MAX_POINTS = 60;        // rolling window (last 60 samples ≈ 60s at 1Hz)
+  const STALE_AFTER_MS = 4000;  // mark "idle" if no SSE message for this long
+
+  // ----- state -----
+  const series = new Map();    // page -> { color, data: [{x,y}], peak, total, lastY }
+  let lastEventAt = null;
+  let peakRate = 0;
+
+  // ----- elements -----
+  const $ = id => document.getElementById(id);
+  const elSignal = $('signal');
+  const elSignalLabel = $('signal-label');
+  const elActive = $('kpi-active-value');
+  const elTotal = $('kpi-total-value');
+  const elRate = $('kpi-rate-value');
+  const elPeak = $('kpi-peak-value');
+  const elPeakDelta = $('kpi-peak-delta');
+  const elMetaPages = $('meta-pages');
+  const elLegend = $('legend');
+  const elBreakdown = $('breakdown-body');
+  const elClock = $('footer-clock');
+
+  // ----- chart -----
+  const ctx = $('chart').getContext('2d');
+  Chart.defaults.font.family = "'JetBrains Mono', monospace";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.color = '#6b7a8c';
+  const chart = new Chart(ctx, {
+    type: 'line',
+    data: { datasets: [] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: '#0a0e14',
+          borderColor: '#1c2632',
+          borderWidth: 1,
+          titleColor: '#d6dde8',
+          bodyColor: '#d6dde8',
+          titleFont: { family: 'JetBrains Mono', weight: '700' },
+          bodyFont: { family: 'JetBrains Mono' },
+          padding: 10,
+          cornerRadius: 2,
+          displayColors: true,
+          boxWidth: 8,
+          boxHeight: 8,
+          boxPadding: 4
+        }
+      },
+      scales: {
+        x: {
+          type: 'time',
+          time: { displayFormats: { second: 'HH:mm:ss', minute: 'HH:mm:ss' } },
+          grid: { color: 'rgba(28, 38, 50, 0.5)' },
+          ticks: { maxRotation: 0, autoSkipPadding: 24 }
+        },
+        y: {
+          beginAtZero: true,
+          grid: { color: 'rgba(28, 38, 50, 0.5)' },
+          ticks: { precision: 0, padding: 8 }
+        }
+      }
+    }
+  });
+
+  function colorFor(idx) { return PALETTE[idx % PALETTE.length]; }
+
+  function getOrCreate(page) {
+    let s = series.get(page);
+    if (!s) {
+      const idx = series.size;
+      const color = colorFor(idx);
+      s = { color, data: [], peak: 0, total: 0, lastY: 0 };
+      series.set(page, s);
+      chart.data.datasets.push({
+        label: page,
+        data: s.data,
+        borderColor: color,
+        backgroundColor: color + '15',
+        fill: true,
+        tension: 0.35,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 5,
+        pointHoverBorderWidth: 2,
+        pointHoverBorderColor: '#0a0e14',
+        pointHoverBackgroundColor: color
+      });
+      renderLegend();
+    }
+    return s;
+  }
+
+  function renderLegend() {
+    elLegend.innerHTML = '';
+    for (const [page, s] of series) {
+      const item = document.createElement('div');
+      item.className = 'legend-item';
+      item.innerHTML = `<span class="swatch" style="background:${s.color}"></span>${page}`;
+      elLegend.appendChild(item);
+    }
+  }
+
+  function ingest(payload) {
+    const now = Date.now();
+    lastEventAt = now;
+    setSignal('live');
+
+    let totalWindow = 0;
+    for (const [page, value] of Object.entries(payload)) {
+      const v = Number(value) || 0;
+      const s = getOrCreate(page);
+      s.data.push({ x: now, y: v });
+      while (s.data.length > MAX_POINTS) s.data.shift();
+      s.lastY = v;
+      s.total += v;
+      if (v > s.peak) s.peak = v;
+      totalWindow += v;
+    }
+
+    if (totalWindow > peakRate) peakRate = totalWindow;
+    chart.update('none');
+    updateKPIs(totalWindow);
+    updateBreakdown();
+    flash('kpi-total');
+  }
+
+  function flash(id) {
+    const el = $(id);
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+  }
+
+  function updateKPIs(totalWindow) {
+    elActive.textContent = series.size;
+    elMetaPages.textContent = series.size;
+    elTotal.textContent = totalWindow;
+    elRate.textContent = (totalWindow / 5).toFixed(1);  // 5s window
+    elPeak.textContent = peakRate;
+    elPeakDelta.textContent = peakRate ? `last seen ${formatTime(lastEventAt)}` : '-';
+  }
+
+  function updateBreakdown() {
+    const grandTotal = [...series.values()].reduce((acc, s) => acc + s.total, 0) || 1;
+    const sorted = [...series.entries()].sort((a, b) => b[1].lastY - a[1].lastY);
+    if (!sorted.length) return;
+    elBreakdown.innerHTML = '';
+    for (const [page, s] of sorted) {
+      const share = ((s.total / grandTotal) * 100).toFixed(1);
+      const row = document.createElement('tr');
+      row.innerHTML = `
+        <td><span class="swatch" style="background:${s.color}"></span><span class="page-name">${page}</span></td>
+        <td>${s.lastY}</td>
+        <td>${s.peak}</td>
+        <td>${s.total.toLocaleString()}</td>
+        <td>${share}%</td>`;
+      elBreakdown.appendChild(row);
+    }
+  }
+
+  function setSignal(state) {
+    elSignal.dataset.state = state;
+    elSignalLabel.textContent = state === 'live' ? 'live' : state === 'idle' ? 'idle' : state === 'down' ? 'reconnect' : 'connecting';
+  }
+
+  function formatTime(ts) {
+    if (!ts) return '--:--:--';
+    const d = new Date(ts);
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  // staleness watchdog
+  setInterval(() => {
+    if (!lastEventAt) return;
+    if (Date.now() - lastEventAt > STALE_AFTER_MS && elSignal.dataset.state === 'live') {
+      setSignal('idle');
+    }
+  }, 1000);
+
+  // clock
+  setInterval(() => { elClock.textContent = formatTime(Date.now()); }, 1000);
+  elClock.textContent = formatTime(Date.now());
+
+  // SSE connection with auto-reconnect
+  function connect() {
+    setSignal('idle');
+    const es = new EventSource('/analytics');
+    es.onopen = () => setSignal('live');
+    es.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data && typeof data === 'object') ingest(data);
+      } catch (e) {
+        console.warn('bad payload', event.data, e);
+      }
+    };
+    es.onerror = () => {
+      setSignal('down');
+      es.close();
+      setTimeout(connect, 2000);
+    };
+  }
+  connect();
+})();
+</script>
 </body>
-</html></body></html>
+</html>
